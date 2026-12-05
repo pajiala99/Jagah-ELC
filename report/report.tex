@@ -1,0 +1,425 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{lmodern}
+\usepackage{amsmath}
+\usepackage[T1]{fontenc}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{fancyvrb}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,calc,fit}
+\usepackage[colorlinks=true,linkcolor=black,urlcolor=blue!50!black,citecolor=black]{hyperref}
+\setlist{itemsep=2pt,topsep=4pt}
+\emergencystretch=2em
+\captionsetup{font=small,labelfont=bf}
+\definecolor{cfree}{HTML}{3FB27F}\definecolor{cuse}{HTML}{4F8EF7}
+\definecolor{cheld}{HTML}{F0A33A}\definecolor{chog}{HTML}{E5484D}
+\definecolor{todo}{HTML}{C0392B}
+\newcommand{\todo}[1]{\textcolor{todo}{\textbf{[#1]}}}
+
+% ---------------------------------------------------------------- group details (edit these)
+\newcommand{\MemberA}{Hardik Pajiala}\newcommand{\RollA}{1024030119}
+\newcommand{\Section}{3C14}
+
+% ---------------------------------------------------------------- run numbers (overwritten by numbers.tex)
+\newcommand{\HaveRun}{0}\newcommand{\RunPlatform}{}\newcommand{\RunDuration}{}\newcommand{\RunFrames}{}
+\newcommand{\RunInferMs}{}\newcommand{\RunFps}{}\newcommand{\RunImgsz}{320}\newcommand{\RunDevice}{}
+\newcommand{\RunLimit}{20}\newcommand{\RunEvents}{}\newcommand{\RunHogs}{}
+\newcommand{\HaveSnapLeft}{0}\newcommand{\HaveSnapHog}{0}\newcommand{\HaveSnapBack}{0}
+\newcommand{\SeatRows}{}\newcommand{\EventRows}{}
+\IfFileExists{numbers.tex}{\input{numbers.tex}}{}
+
+\begin{document}
+
+% ================================================================ title
+\begin{titlepage}
+\centering
+\vspace*{1.2cm}
+{\large Thapar Institute of Engineering and Technology, Patiala\par}
+{\normalsize Department of Computer Science and Engineering\par}
+\vspace{1.6cm}
+{\normalsize COE Experiential Learning Activity (E110-2024)\par}
+{\normalsize E5CO-2627: A Bot with Vision and Voice Module / Telekinesis\par}
+\vspace{1.2cm}
+{\Huge\bfseries Jagah\par}
+\vspace{0.3cm}
+{\Large A real-time library seat-hogging monitor\\ built for the NVIDIA Jetson Nano workflow\par}
+\vspace{1.8cm}
+\begin{tabular}{lll}
+\toprule
+\textbf{Name} & \textbf{Roll number} & \textbf{Section}\\
+\midrule
+\MemberA & \RollA & \Section\\
+\bottomrule
+\end{tabular}
+\vfill
+{\small Core team: Dr.\ Jhilik Bhattacharya (Team Lead), Dr.\ Arun Singh Pundir,\\ Dr.\ Anjula Mehto, Dr.\ Saif Nalband\par}
+\vspace{0.6cm}
+{\small December 2026\par}
+\end{titlepage}
+
+% ================================================================ abstract
+\begin{abstract}
+\noindent
+During exam weeks, a common sight in college libraries is a chair ``reserved'' by a backpack, a bottle or a
+book while its owner is away for an hour. We built \emph{Jagah} (Hindi for \emph{place} or \emph{seat}), a
+camera application designed for the NVIDIA Jetson Nano workflow. It uses the YOLOv8n detector
+from the ELC session and adds a layer of logic on top of it: each seat is a zone in the frame, and every zone moves through four states
+(\emph{free}, \emph{in use}, \emph{held}, \emph{hogged}) based on whether a person and/or belongings are in it.
+When a seat stays held by belongings alone for longer than a set limit, Jagah raises an alert, marks the
+seat in red on the annotated video and logs the event with a snapshot. Frame-level detections can flicker, so presence is
+smoothed with grace periods and a confirmation window. Eight scenario tests check that flicker or a
+passer-by cannot reset or fake a seat's state.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ================================================================ 1
+\section{Problem statement}
+The ELC session showed how to run a pre-trained object detector on a single image inside a Docker
+container on the Jetson Nano. The assignment extends that pipeline into a \emph{real-time,
+camera-based application} that acts on the detector's outputs.
+
+We picked a problem every student here has run into: library seat hogging. A seat with a bag on it and
+nobody sitting there looks taken, so other students walk past it, even though the seat is effectively
+free. Library staff cannot watch every table. A small edge device with a camera can, and it suits an
+edge deployment well:
+\begin{itemize}
+  \item \textbf{Local processing.} Inference runs on the device. The application writes the annotated recording, snapshots and logs to local storage.
+  \item \textbf{Low processing rate.} Seats typically change state slowly, so inference can process a subset of the available camera frames.
+  \item \textbf{Cheap to replicate.} One Nano and one USB webcam cover one row of seats.
+\end{itemize}
+
+\paragraph{Goal.} For every seat in view, report at all times whether it is \emph{free}, \emph{in use},
+\emph{held} (belongings but no person) or \emph{hogged} (held longer than the allowed time). Raise a visible
+alert when a seat becomes hogged, and log everything for later analysis.
+
+% ================================================================ 2
+\section{Platform and setup}
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Board & NVIDIA Jetson Nano, JetPack 4.6 (L4T R32.x), quad-core ARM Cortex-A57, 128-core Maxwell GPU\\
+Camera & USB webcam on \texttt{/dev/video0}, captured at $640\times480$\\
+Container & \texttt{nvcr.io/nvidia/l4t-pytorch:r32.7.1-pth1.9-py3} (Python 3.6, PyTorch 1.9)\\
+Detector & Ultralytics YOLOv8n (\texttt{yolov8n.pt}, COCO, 80 classes), library pinned at v8.0.20\\
+Host link & Laptop connected over USB; Jetson at \texttt{192.168.55.1}, laptop at \texttt{192.168.55.100}\\
+Internet & Shared from the laptop with \texttt{share\_net.sh}, or a Wi-Fi dongle via \texttt{nmcli}\\
+\bottomrule
+\end{tabularx}
+\caption{Target hardware and the course Docker environment.}
+\end{table}
+
+\subsection{Reproducing the session pipeline}
+The target deployment follows the steps from the course repository (\url{https://github.com/jhilikb/ELC})
+and \texttt{ELC.pdf}:
+\begin{enumerate}
+  \item \textbf{Connect.} \texttt{ssh nvidia@192.168.55.1} from the laptop (Experiment 1). Files move with \texttt{scp}.
+  \item \textbf{Get the code and support files.} Clone the ELC repository on the Jetson's Desktop and copy the
+        CUDA support libraries from the shared drive into \texttt{ELC/test}.
+  \item \textbf{Docker (Experiments 2 and 3).} Check \texttt{sudo docker images}, pull the \texttt{l4t-pytorch}
+        image that matches JetPack 4.6 and run it \emph{without} \texttt{-{}-rm} so that changes survive:
+\begin{Verbatim}[fontsize=\small,frame=single]
+sudo docker run -it --network host \
+  --volume /home/nvidia/Desktop/ELC/test:/home/test \
+  --device /dev/video0 --runtime runc \
+  nvcr.io/nvidia/l4t-pytorch:r32.7.1-pth1.9-py3
+\end{Verbatim}
+  \item \textbf{Environment.} \texttt{cd /home/test; sh set.sh} clones Ultralytics, checks out v8.0.20,
+        installs the Python dependencies and copies in patched files (\texttt{torch\_utils.py},
+        \texttt{tasks.py}, \texttt{\_\_init\_\_.py}, \texttt{callbacks/base.py}). The patches comment out
+        \texttt{thop}, \texttt{sentry-sdk}, \texttt{tensorboard} and the display check, none of which
+        install or work in this container.
+  \item \textbf{Baseline.} \texttt{cd /home/ultralytics; python3 mytest.py} runs YOLOv8n on one still image
+        and prints class, confidence and box for each detection.
+  \item \textbf{Persist.} After exiting, \texttt{sudo docker ps -a} gives the container id and
+        \texttt{sudo docker commit <id> <image>} saves the configured container as the image.
+\end{enumerate}
+
+\subsection{What each Docker flag does for us}
+\begin{itemize}
+  \item \texttt{-{}-volume .../ELC/test:/home/test} shares a Jetson folder with the container. Our code lives
+        there, and so do the run outputs, so they survive even if the container is removed.
+  \item \texttt{-{}-device /dev/video0} passes the webcam through to the container.
+  \item \texttt{-{}-network host} makes the container use the Jetson's network connection, which \texttt{set.sh}
+        needs to download Ultralytics and its Python packages.
+  \item \texttt{-{}-runtime runc} is the default runtime, which does \emph{not} expose the GPU. Inference
+        therefore runs on the CPU, which is why we use $320\times320$ input (Section~\ref{sec:perf}).
+  \item Leaving out \texttt{-{}-rm} keeps the container after exit, so \texttt{docker commit} can save it.
+\end{itemize}
+
+% ================================================================ 3
+\section{Design of Jagah}
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw,rounded corners=3pt,align=center,font=\small,minimum height=1.0cm,inner sep=4pt,fill=gray!6},
+  arr/.style={-{Stealth[length=2.2mm]},thick}]
+\node[box] (cam) at (0,0) {USB camera\\\footnotesize grabber thread};
+\node[box] (yolo) at (3.2,0) {YOLOv8n\\\footnotesize 12 classes};
+\node[box] (zone) at (6.2,0) {Zone\\assignment};
+\node[box] (fsm) at (9.2,0) {Seat state\\machine};
+\node[box] (log) at (11.6,-2.1) {Run log\\\footnotesize CSV, snapshots, mp4};
+\node[box] (dash) at (6.8,-2.1) {Annotated video\\\footnotesize seat boxes, states, timers};
+\node[box] (voice) at (2.2,-2.1) {Terminal over SSH\\\footnotesize events + seat status};
+\draw[arr] (cam) -- (yolo); \draw[arr] (yolo) -- (zone); \draw[arr] (zone) -- (fsm);
+\draw[arr] (fsm.south) -- ++(0,-0.6) -| (dash.north);
+\draw[arr] (fsm.south) -- ++(0,-0.6) -| (log.north);
+\draw[arr] (fsm.south) -- ++(0,-0.6) -| (voice.north);
+\end{tikzpicture}
+\caption{Data flow. Everything runs on the Jetson inside the \texttt{l4t-pytorch} container.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{From detections to seats}
+Each seat is a rectangle $Z$ in normalised image coordinates covering the chair and the desk area in
+front of it. Seats are listed in \texttt{zones.json}; by default the left and right halves of the frame
+are two seats, so placing the camera to frame two chairs needs no edit. For every detection box $B$ we compute the fraction of the box that falls inside the seat,
+\[
+  \operatorname{ov}(B,Z) = \frac{\operatorname{area}(B\cap Z)}{\operatorname{area}(B)} .
+\]
+A person counts as being at the seat when $\operatorname{ov}\ge 0.35$. People are tall and partly stick out
+of the seat zone, so their threshold is lower. A belonging (backpack, handbag, suitcase, book, bottle,
+laptop, cell phone, cup, umbrella, keyboard, mouse) counts when $\operatorname{ov}\ge 0.5$. We use the
+fraction of the \emph{detection} rather than IoU, because a small bottle fully inside a large seat zone
+has a tiny IoU but clearly belongs to that seat.
+
+\subsection{Temporal smoothing}
+Under occlusion or when inference processes only a subset of the camera frames, the detector may miss an object for a frame
+or two. Using raw frame decisions would make seats flicker between states. Two rules fix this:
+\begin{itemize}
+  \item \textbf{Grace periods.} A person stays ``present'' for 2\,s after the last sighting, and belongings
+        for 3\,s. Short detection gaps are absorbed.
+  \item \textbf{Confirmation window.} A person only counts as sitting at a seat after being seen there
+        continuously for at least 1\,s. Someone walking past a held seat therefore does not reset its
+        timer, and a person sitting down with a bag is not briefly mistaken for an abandoned bag.
+\end{itemize}
+
+\subsection{Seat state machine}
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  st/.style={draw,circle,minimum size=1.7cm,align=center,font=\small\bfseries,thick},
+  arr/.style={-{Stealth[length=2.2mm]},thick},lab/.style={font=\scriptsize,align=center}]
+\node[st,draw=cfree,fill=cfree!12] (F) at (0,0) {FREE};
+\node[st,draw=cuse,fill=cuse!12] (U) at (5.5,0) {IN USE};
+\node[st,draw=cheld,fill=cheld!14] (H) at (5.5,-3.8) {HELD};
+\node[st,draw=chog,fill=chog!12] (X) at (10.5,-3.8) {HOGGED};
+\draw[arr] (F) to[bend left=20] node[lab,above]{person confirmed ($\ge$1\,s)} (U);
+\draw[arr] (U) to[bend left=20] node[lab,below,pos=0.42]{person gone, no items} (F);
+\draw[arr] (U) to[bend left=22] node[lab,right]{person gone,\\items remain} (H);
+\draw[arr] (H) to[bend left=22] node[lab,left]{person\\returns} (U);
+\draw[arr] (F.-35) -- node[lab,sloped,below,pos=0.5]{items appear, nobody seated} (H.160);
+\draw[arr] (H.west) to[out=180,in=-80] node[lab,sloped,below,pos=0.45]{items removed} (F.-80);
+\draw[arr] (H) -- node[lab,above]{held $\ge$ limit}node[lab,below]{alert} (X);
+\draw[arr] (X) to[bend right=25] node[lab,right,pos=0.35]{person returns} (U);
+\draw[arr] (X.south) .. controls (10.5,-6.2) and (-0.6,-5.6) .. node[lab,below,pos=0.5]{items removed} (F.-110);
+\pgfresetboundingbox\path[use as bounding box] (-1.2,1.0) rectangle (11.8,-5.6);
+\end{tikzpicture}
+\caption{Seat states and transitions. Each transition emits an event, which is printed and logged; \emph{left items}, \emph{hogged} and
+\emph{returned} also save a snapshot.}
+\label{fig:fsm}
+\end{figure}
+
+When a confirmed person leaves, the \emph{held} timer uses the last observed person detection.
+If belongings appear in an empty zone, the timer starts when the seat enters HELD. The demo limit is \RunLimit\,s, so a full
+cycle fits in a one-minute video. A real library would use something like 15--20 minutes, set with
+\texttt{-{}-limit}.
+
+\subsection{Output}
+The Jetson run can operate headless over SSH. Jagah draws the status onto the frames directly: each seat box is coloured by state (green free, blue in use, amber held with a timer bar, red
+blinking when hogged), detections are labelled, and a header shows the seat count and frame rate. These
+frames are saved as \texttt{jagah\_run.mp4}. While it runs, the terminal
+prints every event as it happens and a status line for all seats every five seconds, so the demo can be
+followed over SSH. If a monitor is attached to the Jetson, \texttt{-{}-show} also opens a live window.
+
+% ================================================================ 4
+\section{Implementation}
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+File & Role\\
+\midrule
+\texttt{jagah/jagah.py} & Main loop: camera thread, YOLOv8n inference, drawing, run logging, video writer\\
+\texttt{jagah/seatlogic.py} & Zone assignment, smoothing and the state machine. Pure Python, unit-tested\\
+\texttt{jagah/zones.json} & Seat rectangles in normalised coordinates\\
+\texttt{tests/test\_seatlogic.py} & Eight scenario tests for the state machine\\
+\texttt{tools/report\_assets.py} & Turns a run folder into the timeline chart and numbers used in this report\\
+\bottomrule
+\end{tabularx}
+\caption{Code layout.}
+\end{table}
+
+\paragraph{Changes to the baseline \texttt{mytest.py}.} The baseline ran \texttt{model('/home/test/i.png')}
+once and printed boxes. Jagah instead:
+(1) reads camera frames in a background thread and always processes the \emph{newest} frame, because with
+slow inference the OpenCV buffer would otherwise fill up and the app would react to scenes that are seconds old;
+(2) restricts YOLO to the 12 classes it needs (\texttt{classes=[...]}), which removes irrelevant boxes;
+(3) converts boxes to normalised coordinates so zones work at any resolution;
+(4) passes them through the seat logic and acts on the resulting events.
+
+\paragraph{Container constraints we designed around.} The container has Python 3.6 and OpenCV 3.2,
+so the code avoids newer language features (no dataclasses, no walrus operator, no
+\texttt{ThreadingHTTPServer}) and uses only OpenCV calls that exist in 3.2. Ultralytics is not
+pip-installed by \texttt{set.sh}, so \texttt{jagah.py} adds \texttt{/home/ultralytics} to the import path
+itself.
+
+\paragraph{Outputs of a run.} Each run creates a time-stamped folder under \texttt{/home/test/jagah\_runs}
+(on the shared volume) with \texttt{events.csv}, a one-row-per-second \texttt{timeline.csv},
+\texttt{summary.json}, a snapshot for every left-items, hogged and returned event, and an annotated
+\texttt{jagah\_run.mp4}. Camera recordings use a fixed playback rate of 5\,fps by default, with repeated
+frames to preserve elapsed time. The Mac demo launcher uses 10\,fps.
+
+% ================================================================ 5
+\section{Testing}
+The seat logic is separate from the camera and the model, so we tested it with scripted detection
+sequences sampled at 3 frames per second.
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}lX@{}}
+\toprule
+Scenario & Expected events / end state\\
+\midrule
+Full cycle: sit, leave bag, come back, take bag, leave & occupied, left items, hogged, returned, vacated\\
+Leave and clear the seat before the limit & occupied, left items, cleared (no alert)\\
+Bottle placed on an empty seat & left items, hogged\\
+Detector misses the person in 2 of every 5 frames & only ``occupied''; seat stays in use\\
+Someone walks past a held seat for 0.5\,s & no ``returned''; timer keeps running, seat becomes hogged\\
+Two seats at once & seat A in use, seat B hogged, independently\\
+Utilisation summary & in-use and held percentages match the script\\
+Overlap function & full, half and zero overlap\\
+\bottomrule
+\end{tabularx}
+\caption{Scenario tests in \texttt{tests/test\_seatlogic.py}. All eight pass.}
+\end{table}
+The flicker test caught a real bug during development. A person sitting down together with their bag was
+briefly classified as ``bag left on an empty seat'', because the person had not yet passed the 1\,s
+confirmation window. The fix holds a free seat in its current state while an unconfirmed person is
+present.
+
+% ================================================================ 6
+\section{Results}
+\label{sec:perf}
+\ifnum\HaveRun=1
+The figures below come from a \RunDuration\,s run on the \RunPlatform\ (\RunFrames\ frames processed,
+input size \RunImgsz, device \texttt{\RunDevice}, hold limit \RunLimit\,s).
+The measurements describe this run. Jetson Nano execution remains unverified.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lr@{}}
+\toprule
+Mean inference time per frame & \RunInferMs\,ms\\
+Mean end-to-end throughput & \RunFps\ frames/s\\
+Events logged & \RunEvents\\
+Hogging alerts & \RunHogs\\
+\bottomrule
+\end{tabular}
+\caption{Run performance.}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Seat & In use (s) & In use (\%) & Held or hogged (\%) & Alerts\\
+\midrule
+\SeatRows
+\bottomrule
+\end{tabular}
+\caption{Per-seat utilisation over the run.}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{figs/timeline.png}
+\caption{Seat state over time, from \texttt{timeline.csv}.}
+\end{figure}
+
+\ifnum\numexpr\HaveSnapLeft+\HaveSnapHog+\HaveSnapBack\relax>0
+\begin{figure}[H]
+\centering
+\ifnum\HaveSnapLeft=1\includegraphics[width=0.32\linewidth]{figs/snap_left_items.jpg}\hfill\fi
+\ifnum\HaveSnapHog=1\includegraphics[width=0.32\linewidth]{figs/snap_hogged.jpg}\hfill\fi
+\ifnum\HaveSnapBack=1\includegraphics[width=0.32\linewidth]{figs/snap_returned.jpg}\fi
+\caption{Recorded event snapshots in chronological order. The event table gives the observed transitions.}
+\end{figure}
+\fi
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}rlX@{}}
+\toprule
+t (s) & Seat & Event\\
+\midrule
+\EventRows
+\bottomrule
+\end{tabularx}
+\caption{First events from \texttt{events.csv}.}
+\end{table}
+\else
+Eight seat-state tests passed. A separate macOS smoke test exercised YOLOv8n on a replay of
+the course still image and verified video encoding and the run logs. A live camera trial is the next
+measurement step. Jetson Nano performance and the Docker deployment remain unverified.
+\fi
+
+\paragraph{Input resolution.} The 320-pixel inference setting reduces the input area compared
+with the default 640-pixel setting. This is intended to improve CPU throughput at the cost of some detail.
+The trade-off is most visible for small or distant items.
+
+% ================================================================ 7
+\section{Limitations and future work}
+\begin{itemize}
+  \item \textbf{COCO classes only.} Jackets, notebooks and pencil boxes are common seat markers but are not
+        COCO classes, so a jacket alone does not hold a seat. Fine-tuning YOLOv8n on a few hundred library
+        images would fix this.
+  \item \textbf{Occlusion and camera angle.} A high, angled camera that sees the desk surface works best.
+        From a low side view, people can hide each other's belongings.
+  \item \textbf{GPU acceleration.} Running the container with \texttt{-{}-runtime nvidia} and exporting the
+        model to TensorRT would move inference to the GPU, allowing larger input and more seats per camera.
+  \item \textbf{Occupancy proxy.} Jagah uses a person detection inside the zone to infer occupancy.
+        Anyone who stays in the zone can satisfy the rule, including someone standing near the chair.
+  \item \textbf{Privacy.} The demo saves annotated video and event snapshots. Faces could be blurred, which the
+        person boxes make straightforward.
+\end{itemize}
+
+% ================================================================ 8
+\section{Conclusion}
+Jagah extends the ELC detector into a real-time seat monitor. It maps person and item detections to
+camera zones, filters short detection gaps, and produces a visible alert when a seat remains held past
+the configured threshold. Separating the state machine from the detector makes the transition rules
+directly testable. The appendix records the steps for deployment in the course's Jetson environment.
+
+% ================================================================ appendix
+\appendix
+\section{Running Jagah}
+\begin{Verbatim}[fontsize=\small,frame=single]
+# laptop: copy the code to the Jetson's shared folder
+scp -r jagah nvidia@192.168.55.1:/home/nvidia/Desktop/ELC/test/
+
+# Jetson, inside the docker (after set.sh has been run once)
+cd /home/ultralytics
+python3 /home/test/jagah/jagah.py --limit 20 --duration 60
+
+# laptop: fetch the annotated video and logs
+scp -r nvidia@192.168.55.1:/home/nvidia/Desktop/ELC/test/jagah_runs ./runs
+\end{Verbatim}
+
+\section*{References}
+\begin{enumerate}[label={[\arabic*]},leftmargin=*]
+  \item J.\ Bhattacharya, A.\ Mehto, S.\ Nalband, A.\ S.\ Pundir, \emph{A Bot with vision and voice module/telekinesis ELC},
+        course notes and repository, \url{https://github.com/jhilikb/ELC}, 2026.
+  \item G.\ Jocher, A.\ Chaurasia, J.\ Qiu, \emph{Ultralytics YOLOv8}, \url{https://github.com/ultralytics/ultralytics}, 2023.
+  \item NVIDIA, \emph{L4T PyTorch container}, NGC catalog, \url{https://catalog.ngc.nvidia.com/orgs/nvidia/containers/l4t-pytorch}.
+  \item T.-Y.\ Lin et al., ``Microsoft COCO: Common Objects in Context,'' \emph{ECCV}, 2014.
+\end{enumerate}
+
+\end{document}
