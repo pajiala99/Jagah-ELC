@@ -1,5 +1,7 @@
 # Jagah: who is really using that library seat?
 
+[![tests](https://github.com/pajiala99/Jagah-ELC/actions/workflows/tests.yml/badge.svg)](https://github.com/pajiala99/Jagah-ELC/actions/workflows/tests.yml)
+
 A camera app that spots seat hogging: a bag or a bottle keeps a library chair "taken" long after its owner has left. Jagah watches seat zones in the camera frame with the YOLOv8n detector and moves each seat through four states, raising an alert when a seat has been held by belongings alone for too long.
 
 Individual assignment for the ELC activity E5CO-2627 (Engineering Learning Center, Thapar Institute), built for the course's Jetson Nano pipeline: the l4t-pytorch r32.7.1 container, Python 3.6 and ultralytics 8.0.20.
