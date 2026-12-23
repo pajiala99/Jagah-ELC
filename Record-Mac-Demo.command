@@ -1,10 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-runtime="../ELC-Jetson/.venv/bin/python"
+runtime=".venv/bin/python"
 if [[ ! -x "$runtime" ]]; then
-  echo "The existing Jagah Python environment could not be found at $runtime."
-  echo "See START-HERE.md for setup."
+  echo "Jagah needs its Python environment first. Run these once, in this folder:"
+  echo "  python3 -m venv .venv"
+  echo "  .venv/bin/pip install ultralytics opencv-python matplotlib"
   exit 1
 fi
 echo "Allow camera access if macOS asks. Start with an empty chair."

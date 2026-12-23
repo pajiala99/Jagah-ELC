@@ -19,38 +19,49 @@ REPORT = os.path.join(ROOT, "report")
 FIGS = os.path.join(REPORT, "figs")
 STATE_ORDER = ["FREE", "IN_USE", "HELD", "HOGGED"]
 STATE_COL = {"FREE": "#3fb27f", "IN_USE": "#4f8ef7", "HELD": "#f0a33a", "HOGGED": "#e5484d"}
-STATE_LABEL = {"FREE": "Free", "IN_USE": "In use", "HELD": "Held (timer)", "HOGGED": "Hogged (alert)"}
+STATE_LABEL = {"FREE": "Free", "IN_USE": "In use", "HELD": "Held", "HOGGED": "Hogged"}
 
 
-def timeline_chart(run, out_png):
+def timeline_chart(run, out_png, dark=False):
+    """One bar per seat. Every stretch is named above it, so the colours need no legend."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from matplotlib.patches import Patch
 
+    ink, muted, surface = ("#e6edf3", "#9198a1", "#0d1117") if dark else ("#1f2328", "#59636e", "#ffffff")
     rows = list(csv.DictReader(open(os.path.join(run, "timeline.csv"))))
     zones = []
     for r in rows:
         if r["zone"] not in zones:
             zones.append(r["zone"])
-    fig, ax = plt.subplots(figsize=(7.2, 0.6 + 0.55 * len(zones)), dpi=200)
+    fig, ax = plt.subplots(figsize=(7.2, 0.75 + 0.6 * len(zones)), dpi=200, facecolor=surface)
+    ax.set_facecolor(surface)
+    end = 0.0
     for yi, z in enumerate(zones):
         pts = [(float(r["t_s"]), r["state"]) for r in rows if r["zone"] == z]
-        for i, (t, s) in enumerate(pts):
-            t2 = pts[i + 1][0] if i + 1 < len(pts) else t + 1.0
-            ax.barh(yi, t2 - t, left=t, height=0.6, color=STATE_COL[s], linewidth=0)
+        end = max(end, pts[-1][0] + 1.0)
+        spans = []                                   # [start, stop, state], one per unbroken stretch
+        for i, (t, state) in enumerate(pts):
+            stop = pts[i + 1][0] if i + 1 < len(pts) else t + 1.0
+            if spans and spans[-1][2] == state:
+                spans[-1][1] = stop
+            else:
+                spans.append([t, stop, state])
+        for t, stop, state in spans:
+            ax.barh(yi, stop - t, left=t, height=0.42, color=STATE_COL[state], edgecolor=surface, linewidth=1.5)
+            ax.text((t + stop) / 2.0, yi - 0.3, STATE_LABEL[state], ha="center", va="bottom", fontsize=8, color=ink)
+    ax.set_xlim(0, end)
+    ax.set_ylim(len(zones) - 0.6, -0.75)
     ax.set_yticks(range(len(zones)))
-    ax.set_yticklabels(zones)
-    ax.invert_yaxis()
-    ax.set_xlabel("time since start (s)")
-    for sp in ("top", "right", "left"):
-        ax.spines[sp].set_visible(False)
-    ax.tick_params(axis="y", length=0)
-    ax.legend(handles=[Patch(color=STATE_COL[s], label=STATE_LABEL[s]) for s in STATE_ORDER],
-              ncol=4, frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.45 if len(zones) < 3 else -0.25),
-              fontsize=8)
+    ax.set_yticklabels(zones, color=ink)
+    ax.set_xlabel("seconds since the start", color=muted, fontsize=8)
+    for name in ("top", "right", "left"):
+        ax.spines[name].set_visible(False)
+    ax.spines["bottom"].set_color(muted)
+    ax.tick_params(axis="x", colors=muted, labelsize=8)
+    ax.tick_params(axis="y", length=0, labelsize=9)
     fig.tight_layout()
-    fig.savefig(out_png, bbox_inches="tight")
+    fig.savefig(out_png, facecolor=surface)
     plt.close(fig)
 
 

@@ -4,6 +4,9 @@
 
 A camera app that spots seat hogging: a bag or a bottle keeps a library chair "taken" long after its owner has left. Jagah watches seat zones in the camera frame with the YOLOv8n detector and moves each seat through four states, raising an alert when a seat has been held by belongings alone for too long.
 
+<p align="center"><img src="docs/seat-held.jpg" alt="An empty chair with a bottle on its armrest. Jagah has marked the seat HELD and started a timer." width="450"></p>
+<p align="center"><sub>The owner has left, the bottle hasn't. The seat is HELD and the timer has started.</sub></p>
+
 Individual assignment for the ELC activity E5CO-2627 (Engineering Learning Center, Thapar Institute), built for the course's Jetson Nano pipeline: the l4t-pytorch r32.7.1 container, Python 3.6 and ultralytics 8.0.20.
 
 ```mermaid
@@ -36,9 +39,12 @@ One 60-second take on a MacBook Air webcam (CPU, 320 px input):
 | Detector time | 15.1 ms per frame |
 | Events | occupied at 8.7 s, left with a bottle on the seat at 24.2 s, back after 10 s at 32.4 s, vacated at 44.2 s |
 
-![Seat timeline of the recorded run](report/figs/timeline.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/timeline-dark.png">
+  <img src="docs/timeline-light.png" alt="The seat over the 60 seconds: free for 9, in use until 25, held until 33, in use until 45, then free">
+</picture>
 
-In this take the person came back before the 20-second demo limit, so the seat went HELD and back to IN USE without a HOGGED alert. The full cycle, HOGGED included, is covered by the tests. The run was recorded on the Mac; the commands for the Jetson are in [START-HERE.md](START-HERE.md).
+In this take the person came back before the 20-second demo limit, so the seat went HELD and back to IN USE without a HOGGED alert. The full cycle, HOGGED included, is covered by the tests. The run was recorded on the Mac; [docs/running.md](docs/running.md) has the steps for recording one and the commands for the Jetson.
 
 ## Run it
 
@@ -47,7 +53,9 @@ pip install ultralytics opencv-python matplotlib
 python jagah/jagah.py --source 0 --duration 60 --limit 20
 ```
 
-Each run writes an annotated MP4, an event log, a seat timeline and snapshots. `--limit` is the seconds a seat may stay held before it counts as hogged: 20 for a demo, 900 or more in a real library.
+Each run writes an annotated MP4, an event log, a seat timeline and snapshots. `--limit` is the seconds a seat may stay held before it counts as hogged: 20 for a demo, 900 or more in a real library. `--source` also takes a video file.
+
+It runs on the course's ultralytics 8.0.20 and on 8.4.254. The [report](report/report.pdf) has the design, the implementation, the tests and the limits.
 
 ## Tests
 
