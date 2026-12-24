@@ -33,7 +33,7 @@ stateDiagram-v2
 
 One 60-second take on a MacBook Air webcam (CPU, 320 px input):
 
-| | |
+| Measured | Result |
 |---|---|
 | Frames processed | 1,777 (29.6 per second) |
 | Detector time | 15.1 ms per frame |
