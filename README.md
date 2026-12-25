@@ -24,8 +24,8 @@ stateDiagram-v2
 
 ## How it decides
 
-- **Zones, not pixels.** Each seat is a rectangle in `jagah/zones.json`. A person counts for a seat when at least 35% of their box lies inside its zone and they stay for a second; a bag or bottle counts at 50%.
-- **People and belongings.** `person` makes a seat in use; backpacks, handbags, bottles, laptops, books, phones, cups, umbrellas and similar COCO classes count as someone's things.
+- **Zones, not pixels.** Each seat is a rectangle in `jagah/zones.json`. A person counts for a seat when at least 35% of their box lies inside its zone and they stay for a second; a bag or bottle counts at 50%. One person counts for one seat, so leaning over doesn't take the neighbour's.
+- **People and belongings.** `person` makes a seat in use; backpacks, handbags, bottles, laptops, books, phones, cups, umbrellas and similar COCO classes count as someone's things. They hold a seat only after a second on their own, so leaving with your bag on your back frees the seat.
 - **Built for a slow, flickering detector.** Presence is smoothed with grace periods, so one missed frame on the Jetson doesn't free a seat, and a passer-by walking through a held zone doesn't reset its timer.
 - **The logic is plain Python** (`jagah/seatlogic.py`, no OpenCV or torch), so it runs unchanged on the Jetson's Python 3.6 and is unit-tested on a laptop.
 
@@ -64,6 +64,8 @@ python -m pytest -q tests
 ```
 
 8 tests: the full hogging cycle, a seat cleared before the limit, a bag dropped on an empty seat, detector flicker, a passer-by during a hold, two seats at once and the summary percentages.
+
+`python tests/random_stories.py` plays random visits with a known outcome through an unreliable made-up detector and compares every event. Of 3,000 stories, with 5% of the people and 30% of the bags missed, it tells about 0.3% wrong; with half of the bags missed, 5%.
 
 ---
 

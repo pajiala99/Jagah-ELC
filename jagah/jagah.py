@@ -39,7 +39,8 @@ import cv2  # noqa: E402
 from seatlogic import (FREE, IN_USE, HELD, HOGGED, ITEM_CLASSES, PERSON_CLASSES,  # noqa: E402
                        Detection, SeatMonitor, fmt_secs)
 
-DEFAULT_ZONES = [
+ZONES_FILE = os.path.join(HERE, "zones.json")
+DEFAULT_ZONES = [       # used when only the two .py files were copied over
     {"name": "Seat A", "rect": [0.03, 0.30, 0.48, 0.98]},
     {"name": "Seat B", "rect": [0.52, 0.30, 0.97, 0.98]},
 ]
@@ -68,9 +69,9 @@ class LiveCamera(object):
         self.frame = None
         self.ok = True
         self.lock = threading.Lock()
-        th = threading.Thread(target=self._run, name="grabber")
-        th.daemon = True
-        th.start()
+        self.grabber = threading.Thread(target=self._run, name="grabber")
+        self.grabber.daemon = True
+        self.grabber.start()
 
     def _run(self):
         while self.ok:
@@ -93,6 +94,7 @@ class LiveCamera(object):
 
     def release(self):
         self.ok = False
+        self.grabber.join(2.0)      # closing the camera while it is being read can crash OpenCV
         self.cap.release()
 
 
@@ -190,9 +192,7 @@ def draw(frame, seats, dets, fps, infer_ms, limit_s, blink):
     for z in seats:
         x1, y1, x2, y2 = [int(v) for v in (z["rect"][0] * w, z["rect"][1] * h, z["rect"][2] * w, z["rect"][3] * h)]
         c = COL[z["state"]]
-        if z["state"] == HOGGED and blink:
-            cv2.rectangle(overlay, (x1, y1), (x2, y2), c, -1)
-        elif z["state"] in (HELD, HOGGED):
+        if z["state"] == HELD or (z["state"] == HOGGED and blink):
             cv2.rectangle(overlay, (x1, y1), (x2, y2), c, -1)
     frame[:] = cv2.addWeighted(overlay, 0.22, frame, 0.78, 0)
 
@@ -233,10 +233,10 @@ class RunLog(object):
         os.makedirs(root, exist_ok=True)
         self.dir = tempfile.mkdtemp(prefix=time.strftime("%Y%m%d_%H%M%S_"), dir=root)
         os.makedirs(os.path.join(self.dir, "snapshots"))
-        self.ev_f = open(os.path.join(self.dir, "events.csv"), "w")
+        self.ev_f = open(os.path.join(self.dir, "events.csv"), "w", newline="")
         self.ev = csv.writer(self.ev_f)
         self.ev.writerow(["t_s", "clock", "zone", "kind", "text"])
-        self.tl_f = open(os.path.join(self.dir, "timeline.csv"), "w")
+        self.tl_f = open(os.path.join(self.dir, "timeline.csv"), "w", newline="")
         self.tl = csv.writer(self.tl_f)
         self.tl.writerow(["t_s", "zone", "state"])
         self.next_tl = 0.0
@@ -271,11 +271,27 @@ class RunLog(object):
 
 
 def load_zones(path):
-    if path and os.path.isfile(path):
+    """The seats to watch. A mistyped file name or a rectangle in pixels stops the app with a plain
+    message; otherwise it would quietly watch the wrong place."""
+    if path == ZONES_FILE and not os.path.isfile(path):
+        return DEFAULT_ZONES
+    try:
         with open(path) as f:
             data = json.load(f)
-        return data["zones"] if isinstance(data, dict) else data
-    return DEFAULT_ZONES
+        zones = [{"name": str(z["name"]), "rect": [float(v) for v in z["rect"]]}
+                 for z in (data["zones"] if isinstance(data, dict) else data)]
+    except (IOError, OSError):
+        raise SystemExit("Could not open the zones file {}".format(path))
+    except (ValueError, KeyError, TypeError) as e:
+        raise SystemExit("{} is not a zones file like jagah/zones.json ({}: {})".format(path, type(e).__name__, e))
+    if not zones:
+        raise SystemExit("{} has no seats in it".format(path))
+    for z in zones:
+        r = z["rect"]
+        if len(r) != 4 or not (0 <= r[0] < r[2] <= 1 and 0 <= r[1] < r[3] <= 1):
+            raise SystemExit("{}: the rect of {} must be [left, top, right, bottom], as fractions of the "
+                             "picture from 0 to 1".format(path, z["name"]))
+    return zones
 
 
 # ---------------------------------------------------------------------------
@@ -289,7 +305,7 @@ def parse_args(argv=None):
     ap.add_argument("--conf", type=float, default=0.35)
     ap.add_argument("--device", default="auto", help="auto, cpu or 0")
     ap.add_argument("--limit", type=float, default=20.0, help="seconds a seat may stay held before HOGGED (demo 20, real use 900+)")
-    ap.add_argument("--zones", default=os.path.join(HERE, "zones.json"))
+    ap.add_argument("--zones", default=ZONES_FILE, help="file with the seat rectangles, see zones.json")
     ap.add_argument("--width", type=int, default=640)
     ap.add_argument("--height", type=int, default=480)
     ap.add_argument("--out", default=None, help="run output folder (default /home/test/jagah_runs or ./runs)")
@@ -302,8 +318,8 @@ def parse_args(argv=None):
     ap.add_argument("--countdown", type=int, default=0, help="seconds to prepare after camera warm-up")
     ap.add_argument("--demo-cues", action="store_true", help="print timed actions for the single-seat demonstration")
     args = ap.parse_args(argv)
-    if args.duration < 0 or args.limit <= 0 or args.video_fps <= 0 or args.countdown < 0:
-        ap.error("duration and countdown must be nonnegative, and limit and video FPS must be positive")
+    if args.duration < 0 or args.limit <= 0 or args.video_fps <= 0 or args.countdown < 0 or args.stride < 0:
+        ap.error("duration, countdown and stride must be nonnegative, and limit and video FPS must be positive")
     return args
 
 
@@ -328,7 +344,8 @@ def main(argv=None):
     next_status = 0.0
     writer = None
     written = 0
-    fps = 0.0
+    frame_s = 0.0               # time from one processed frame to the next, smoothed
+    last_done = None
     infer_ms = 0.0
     t0 = time.monotonic()
     first = True
@@ -364,12 +381,15 @@ def main(argv=None):
 
             a = time.monotonic()
             dets = det(frame)
-            dt_inf = time.monotonic() - a
+            done = time.monotonic()
+            dt_inf = done - a
             infer_total += dt_inf
             frames += 1
             infer_ms = 0.8 * infer_ms + 0.2 * dt_inf * 1000 if frames > 1 else dt_inf * 1000
-            loop_fps = 1.0 / max(dt_inf, 1e-3)
-            fps = 0.8 * fps + 0.2 * loop_fps if frames > 1 else loop_fps
+            step = done - (a if last_done is None else last_done)
+            frame_s = 0.8 * frame_s + 0.2 * step if frames > 1 else step
+            fps = 1.0 / max(frame_s, 1e-3)
+            last_done = done
 
             events = monitor.update(t, dets)
             seats = monitor.snapshot(t)

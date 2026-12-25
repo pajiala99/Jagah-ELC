@@ -13,7 +13,10 @@ each zone, and move the seat through four states:
     HOGGED  HELD for longer than the limit -> alert
 
 Detections flicker on a slow edge device, so presence is smoothed with
-grace periods instead of being read off a single frame.
+grace periods instead of being read off a single frame. The same goes for a
+hold: it starts only when the belongings have been there on their own for a
+second. A person who leaves with their bag therefore frees the seat, and one
+wrong detection on an empty chair does nothing.
 """
 
 FREE = "FREE"
@@ -70,8 +73,9 @@ class Zone(object):
         self.held_since = None
         self.person_last = None      # last time a person was seen in the zone
         self.person_streak = None    # start of the current run of sightings
-        self.item_last = None
-        self.items_seen = []         # item classes seen in the last frame
+        self.item_last = None        # last time belongings were seen in the zone
+        self.alone_since = None      # since when they are seen without a person in the zone
+        self.items_seen = []         # item classes at the last sighting
         self.totals = dict((s, 0.0) for s in STATES)
         self.hog_count = 0
 
@@ -93,11 +97,12 @@ class SeatMonitor(object):
     """Turns per-frame detections into seat states and events."""
 
     def __init__(self, zones, limit_s=20.0, person_grace_s=2.0, item_grace_s=3.0,
-                 person_confirm_s=1.0, person_overlap=0.35, item_overlap=0.5):
+                 person_confirm_s=1.0, person_overlap=0.35, item_overlap=0.5, item_confirm_s=1.0):
         self.limit_s = float(limit_s)
         self.person_grace_s = person_grace_s
         self.item_grace_s = item_grace_s
         self.person_confirm_s = person_confirm_s
+        self.item_confirm_s = item_confirm_s
         self.person_overlap = person_overlap
         self.item_overlap = item_overlap
         self.zones = []
@@ -115,33 +120,56 @@ class SeatMonitor(object):
         return [{"name": z.name, "rect": list(z.rect)} for z in self.zones]
 
     # -- per-frame update -------------------------------------------------
+    def _seat_of(self, box, share):
+        """The one zone a box counts for: at least `share` of it lies there, and more than in any
+        other zone. A person leaning over does not take the neighbour's seat, and between two seats
+        the one already in use has a head start."""
+        best, best_score = None, 0.0
+        for z in self.zones:
+            part = overlap_fraction(box, z.rect)
+            score = part + (0.15 if z.state == IN_USE else 0.0)
+            if part >= share and score > best_score:
+                best, best_score = z, score
+        return best
+
     def update(self, t, detections):
         """Feed one frame's detections at time t (seconds). Returns a list of events."""
         dt = 0.0 if self.last_t is None else max(t - self.last_t, 0.0)
         self.last_t = t
+        # With seconds between frames these stretch, so that one missed frame stays harmless.
+        person_grace = max(self.person_grace_s, 2.5 * dt)
+        item_grace = max(self.item_grace_s, 2.5 * dt)
+        item_gap = max(self.item_confirm_s, 2.5 * dt)
+        people, items = [], []
+        for d in detections:
+            if d.cls in PERSON_CLASSES:
+                people.append(self._seat_of(d.box, self.person_overlap))
+            elif d.cls in ITEM_CLASSES:
+                items.append((self._seat_of(d.box, self.item_overlap), d.cls))
+
         events = []
         for z in self.zones:
             z.totals[z.state] += dt
-            person_now = False
-            items_now = []
-            for d in detections:
-                if d.cls in PERSON_CLASSES and overlap_fraction(d.box, z.rect) >= self.person_overlap:
-                    person_now = True
-                elif d.cls in ITEM_CLASSES and overlap_fraction(d.box, z.rect) >= self.item_overlap:
-                    items_now.append(d.cls)
-            z.items_seen = sorted(set(items_now))
+            person_now = z in people
+            items_now = sorted(set(cls for seat, cls in items if seat is z))
 
             if person_now:
-                if z.person_last is None or t - z.person_last > self.person_grace_s:
+                if z.person_last is None or t - z.person_last > person_grace:
                     z.person_streak = t
                 z.person_last = t
+                z.alone_since = None
+            elif items_now and (z.alone_since is None or t - z.item_last > item_gap):
+                z.alone_since = t
             if items_now:
                 z.item_last = t
+                z.items_seen = items_now
 
-            person_recent = z.person_last is not None and t - z.person_last <= self.person_grace_s
+            person_recent = z.person_last is not None and t - z.person_last <= person_grace
             person_present = person_recent and z.person_last - z.person_streak >= self.person_confirm_s
-            items_present = z.item_last is not None and t - z.item_last <= self.item_grace_s
-            events.extend(self._step(z, t, person_present, items_present, person_recent))
+            items_present = z.item_last is not None and t - z.item_last <= item_grace
+            left_alone = (items_present and z.alone_since is not None
+                          and z.item_last - z.alone_since >= self.item_confirm_s)
+            events.extend(self._step(z, t, person_present, person_recent, items_present, left_alone))
         return events
 
     def _move(self, z, t, new_state):
@@ -151,7 +179,9 @@ class SeatMonitor(object):
     def _ev(self, t, z, kind, text):
         return {"t": round(t, 2), "zone": z.name, "kind": kind, "text": text}
 
-    def _step(self, z, t, person, items, person_recent=False):
+    def _step(self, z, t, person, person_recent, items, left_alone):
+        """person: someone is sitting there. person_recent: someone was just seen, perhaps only
+        passing. items: belongings were just seen. left_alone: and nobody has been with them."""
         ev = []
         s = z.state
         if person:
@@ -166,26 +196,26 @@ class SeatMonitor(object):
                 self._move(z, t, IN_USE)
             return ev
 
-        # nobody in the seat
-        if s == IN_USE:
-            if items:
-                z.held_since = z.person_last if z.person_last is not None else t
+        # nobody sitting there; wait while someone not yet confirmed is around: they may be sitting down
+        if s == IN_USE and not person_recent:
+            if left_alone:
+                z.held_since = z.person_last
                 self._move(z, t, HELD)
                 ev.append(self._ev(t, z, "left_items",
                                    "{}: left, belongings still there ({})".format(
-                                       z.name, ", ".join(z.items_seen) or "items")))
-            else:
+                                       z.name, ", ".join(z.items_seen))))
+            elif not items:
                 self._move(z, t, FREE)
                 ev.append(self._ev(t, z, "vacated", "{}: vacated".format(z.name)))
+            # else: belongings seen a moment ago, perhaps on their way out with the owner. Wait and see.
         elif s == FREE:
-            # wait while a not-yet-confirmed person is around: they may be sitting down
-            if items and not person_recent:
+            if left_alone and not person_recent:
                 # belongings appeared with no confirmed sitter: someone dropped a bag and walked off
                 z.held_since = t
                 self._move(z, t, HELD)
                 ev.append(self._ev(t, z, "left_items",
                                    "{}: belongings placed, nobody seated ({})".format(
-                                       z.name, ", ".join(z.items_seen) or "items")))
+                                       z.name, ", ".join(z.items_seen))))
         elif s in (HELD, HOGGED):
             if not items:
                 self._move(z, t, FREE)

@@ -50,6 +50,11 @@ def test_full_hogging_cycle():
     assert kinds(ev) == ["occupied", "left_items", "hogged", "returned", "vacated"], kinds(ev)
     assert m.zones[0].state == FREE
     assert m.zones[0].hog_count == 1
+    # someone who leaves with the bag on their back, in view until the end, leaves nothing behind
+    for fps in (1.0, 3.0, 30.0):
+        m = SeatMonitor([SEAT_A], limit_s=10)
+        ev, _ = run(m, [(5, [PERSON_A, BAG_A]), (0.5, [BAG_A]), (8, [])], fps=fps)
+        assert kinds(ev) == ["occupied", "vacated"], (fps, kinds(ev))
 
 
 def test_held_cleared_before_limit_is_not_hogged():
@@ -63,6 +68,11 @@ def test_bag_dropped_on_empty_seat():
     ev, _ = run(m, [(2, []), (8, [BOTTLE_B])])
     assert kinds(ev) == ["left_items", "hogged"], kinds(ev)
     assert m.zones[0].state == HOGGED
+    # but not when a bag is only carried past, or seen by mistake in a single frame
+    for script in ([(2, []), (0.5, [PERSON_A, BAG_A]), (6, [])], [(3, []), (0.1, [BAG_A]), (6, [])]):
+        m = SeatMonitor([SEAT_A], limit_s=6)
+        ev, _ = run(m, script, fps=10.0)
+        assert kinds(ev) == [], kinds(ev)
 
 
 def test_flicker_does_not_break_presence():
@@ -74,6 +84,10 @@ def test_flicker_does_not_break_presence():
     ev, _ = run(m, script)
     assert kinds(ev) == ["occupied"], kinds(ev)
     assert m.zones[0].state == IN_USE
+    # the same on a computer that needs 2.5 s for every frame
+    m = SeatMonitor([SEAT_A], limit_s=10)
+    ev, _ = run(m, [(10, [PERSON_A, BAG_A]), (2.5, [BAG_A])] * 4, fps=0.4)
+    assert kinds(ev) == ["occupied"], kinds(ev)
 
 
 def test_passer_by_does_not_reset_hold_timer():
@@ -89,6 +103,11 @@ def test_two_seats_independent():
     ev, _ = run(m, [(3, [PERSON_A, BOTTLE_B]), (8, [PERSON_A, BOTTLE_B])])
     states = {z.name: z.state for z in m.zones}
     assert states == {"Seat A": IN_USE, "Seat B": HOGGED}, states
+    # someone at A who leans over to B is not B's owner coming back
+    leaning = Detection("person", 0.9, (0.28, 0.25, 0.74, 0.95))
+    m = SeatMonitor([SEAT_A, SEAT_B], limit_s=60)
+    ev, _ = run(m, [(4, [PERSON_A, BOTTLE_B]), (5, [leaning, BOTTLE_B]), (4, [PERSON_A, BOTTLE_B])])
+    assert kinds(ev) == ["occupied", "left_items"], ev
 
 
 def test_summary_percentages():
